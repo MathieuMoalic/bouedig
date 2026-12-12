@@ -3608,7 +3608,7 @@ fn RecipeDetail(id: i64) -> Element {
                         let payload = NewGroceryBatch {
                             items: selected
                                 .into_iter()
-                                .map(|name| NewGroceryItem { name, category: None, quantity: None, unit: None })
+                                .map(|name| NewGroceryItem { name, category: None, quantity: None, unit: None, note: None })
                                 .collect(),
                             recipe_id: Some(id),
                         };
@@ -3960,6 +3960,7 @@ fn GroceryContent() -> Element {
     let mut new_item = use_signal(String::new);
     let mut new_qty = use_signal(String::new);
     let mut new_unit = use_signal(String::new);
+    let mut new_note = use_signal(String::new);
     // Every name ever seen on this list (server: /api/grocery/names) so the
     // add-row suggestions also cover past recipe additions, which are gone
     // from the live list once ticked off.
@@ -4264,9 +4265,10 @@ fn GroceryContent() -> Element {
                     item,
                     source: edit_source,
                     groups: category_options.clone(),
-                    on_save: move |(name, quantity, unit_text, category): (
+                    on_save: move |(name, quantity, unit_text, category, note): (
                         String,
                         Option<f64>,
+                        String,
                         String,
                         String,
                     )| {
@@ -4277,6 +4279,7 @@ fn GroceryContent() -> Element {
                             category: Some(category),
                             quantity,
                             unit: Some(unit_text),
+                            note: Some(note),
                         };
                         spawn(async move {
                             let client = http();
@@ -4384,13 +4387,16 @@ fn GroceryContent() -> Element {
                                         let name = new_item.read().clone();
                                         let qty = parse_qty(&new_qty.read());
                                         let unit = new_unit.read().trim().to_string();
+                                        let note = new_note.read().trim().to_string();
                                         submit_grocery_item(
                                             name,
                                             qty,
                                             unit,
+                                            note,
                                             new_item,
                                             new_qty,
                                             new_unit,
+                                            new_note,
                                             add_sheet,
                                             items,
                                             name_history,
@@ -4398,6 +4404,14 @@ fn GroceryContent() -> Element {
                                         );
                                     }
                                 },
+                                autocomplete: "off",
+                            }
+                            input {
+                                id: "grocery-note",
+                                r#type: "text",
+                                value: "{new_note}",
+                                placeholder: "Note (optional)",
+                                oninput: move |e: FormEvent| new_note.set(e.value()),
                                 autocomplete: "off",
                             }
                         }
@@ -4420,13 +4434,16 @@ fn GroceryContent() -> Element {
                                             // Enter handler above).
                                             let qty = parse_qty(&new_qty.read());
                                             let unit = new_unit.read().trim().to_string();
+                                            let note = new_note.read().trim().to_string();
                                             submit_grocery_item(
                                                 name.clone(),
                                                 qty,
                                                 unit,
+                                                note,
                                                 new_item,
                                                 new_qty,
                                                 new_unit,
+                                                new_note,
                                                 add_sheet,
                                                 items,
                                                 name_history,
@@ -4449,13 +4466,16 @@ fn GroceryContent() -> Element {
                                     let name = new_item.read().clone();
                                     let qty = parse_qty(&new_qty.read());
                                     let unit = new_unit.read().trim().to_string();
+                                    let note = new_note.read().trim().to_string();
                                     submit_grocery_item(
                                         name,
                                         qty,
                                         unit,
+                                        note,
                                         new_item,
                                         new_qty,
                                         new_unit,
+                                        new_note,
                                         add_sheet,
                                         items,
                                         name_history,
@@ -4636,7 +4656,15 @@ fn GroceryRow(
             if let Some(prefix) = grocery_qty_prefix(item.quantity, &item.unit) {
                 span { class: "grocery-qty", "{prefix}" }
             }
-            span { "{item.name}" }
+            span {
+                "{item.name}"
+                // The note continues inline after the name, muted and
+                // wrapping — same pattern as ingredient prep (feedback #5,
+                // now #15).
+                if !item.note.trim().is_empty() {
+                    span { class: "grocery-note", ", {item.note.trim()}" }
+                }
+            }
         }
     }
 }
@@ -4649,7 +4677,7 @@ fn GroceryEditSheet(
     item: GroceryItem,
     source: String,
     groups: Vec<String>,
-    on_save: EventHandler<(String, Option<f64>, String, String)>,
+    on_save: EventHandler<(String, Option<f64>, String, String, String)>,
     on_delete: EventHandler<GroceryItem>,
     on_cancel: EventHandler<()>,
 ) -> Element {
@@ -4660,6 +4688,7 @@ fn GroceryEditSheet(
         None => String::new(),
     });
     let mut unit = use_signal(|| item.unit.clone());
+    let mut note = use_signal(|| item.note.clone());
     let name_value = name.read().trim().to_string();
     // Reading the live selection here subscribes the render to `group`, so
     // the highlight follows taps instead of staying on the loaded category.
@@ -4737,6 +4766,16 @@ fn GroceryEditSheet(
                             }
                         }
                     }
+                    label { class: "sheet-field",
+                        span { "Note" }
+                        input {
+                            id: "sheet-item-note",
+                            r#type: "text",
+                            value: "{note}",
+                            placeholder: "e.g. the soft one",
+                            oninput: move |e: FormEvent| note.set(e.value()),
+                        }
+                    }
                     span { "Group" }
                         div { class: "sheet-cats",
                             for (label, emoji, button_id) in categories.iter() {
@@ -4772,7 +4811,7 @@ fn GroceryEditSheet(
                         class: "dialog-btn primary",
                         disabled: name_value.is_empty(),
                         onclick: move |_| {
-                            on_save.call((name.read().trim().to_string(), parse_qty(&quantity.read().trim()), unit.read().trim().to_string(), group.read().trim().to_string()));
+                            on_save.call((name.read().trim().to_string(), parse_qty(&quantity.read().trim()), unit.read().trim().to_string(), group.read().trim().to_string(), note.read().trim().to_string()));
                         },
                         "Save"
                     }
@@ -4846,6 +4885,7 @@ fn restore_removed_item(
                 category: Some(item.category.clone()),
                 quantity: item.quantity,
                 unit: Some(item.unit.clone()),
+                note: Some(item.note.clone()),
             }],
             recipe_id: item.recipe.as_ref().map(|r| r.id),
         };
@@ -4890,9 +4930,11 @@ fn submit_grocery_item(
     name: String,
     quantity: Option<f64>,
     unit: String,
+    note: String,
     mut new_item: Signal<String>,
     mut new_qty: Signal<String>,
     mut new_unit: Signal<String>,
+    mut new_note: Signal<String>,
     mut add_sheet: Signal<bool>,
     mut items: Signal<Vec<GroceryItem>>,
     name_history: Signal<Vec<String>>,
@@ -4907,6 +4949,7 @@ fn submit_grocery_item(
     new_item.set(String::new());
     new_qty.set(String::new());
     new_unit.set(String::new());
+    new_note.set(String::new());
     add_sheet.set(false);
     spawn(async move {
         let item = NewGroceryItem {
@@ -4914,6 +4957,7 @@ fn submit_grocery_item(
             category: None,
             quantity,
             unit: Some(unit),
+            note: Some(note),
         };
         let url = format!("{}/api/grocery", api_base());
         tracing::info!("Grocery add: POST {url} (name={:?})", item.name);
@@ -5167,6 +5211,7 @@ fn MealPlanContent() -> Element {
                                     category: None,
                                     quantity: ing.quantity,
                                     unit: ing.unit.clone(),
+                                    note: None,
                                 })
                                 .collect(),
                             recipe_id: Some(id),

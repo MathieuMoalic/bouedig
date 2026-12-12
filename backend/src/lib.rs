@@ -426,6 +426,7 @@ fn row_to_item(row: &sqlx::sqlite::SqliteRow) -> GroceryItem {
         recipe: None,
         quantity: row.get::<Option<f64>, _>("quantity"),
         unit: row.get::<String, _>("unit"),
+        note: row.get::<String, _>("note"),
     }
 }
 
@@ -451,12 +452,13 @@ fn row_to_joined_item(row: &sqlx::sqlite::SqliteRow) -> GroceryItem {
         recipe,
         quantity: row.get::<Option<f64>, _>("quantity"),
         unit: row.get::<String, _>("unit"),
+        note: row.get::<String, _>("note"),
     }
 }
 
 /// The grocery SELECT with provenance joined in; `r.id` aliases as
 /// `recipe_id` so it never collides with `g.id`.
-const GROCERY_SELECT: &str = "SELECT g.id, g.name, g.bought, g.category, g.quantity, g.unit, \
+const GROCERY_SELECT: &str = "SELECT g.id, g.name, g.bought, g.category, g.quantity, g.unit, g.note, \
      r.id AS recipe_id, r.name AS recipe_name, r.image_path, r.thumb_path, r.updated_at \
      FROM grocery_items g LEFT JOIN recipes r ON r.id = g.recipe_id";
 
@@ -1754,22 +1756,27 @@ async fn find_grocery_merge_target_excluding(
 }
 
 /// Absorb an add into an existing row: quantities add up (a missing stored
-/// quantity counts as 1 — an add without one is already passed as 1) and a
-/// blank unit on the existing row adopts the add's unit.
+/// quantity counts as 1 — an add without one is already passed as 1), a
+/// blank unit on the existing row adopts the add's unit, and a blank note
+/// on the existing row adopts the add's note (a typed note never overwrites
+/// one already there).
 async fn merge_grocery_into(
     db: impl sqlx::Executor<'_, Database = Sqlite>,
     merge_id: i64,
     quantity: f64,
     unit: &str,
+    note: &str,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE grocery_items \
          SET quantity = COALESCE(quantity, 1) + ?, \
-             unit = CASE WHEN trim(unit) = '' THEN ? ELSE unit END \
+             unit = CASE WHEN trim(unit) = '' THEN ? ELSE unit END, \
+             note = CASE WHEN trim(note) = '' THEN ? ELSE note END \
          WHERE id = ?",
     )
     .bind(quantity)
     .bind(unit.trim())
+    .bind(note)
     .bind(merge_id)
     .execute(db)
     .await?;
@@ -1797,8 +1804,14 @@ async fn add_grocery_item(
     // (name casing, category, provenance); classification is already done
     // or pending.
     if let Some(merge_id) = find_grocery_merge_target(&state.db, name, unit).await {
-        merge_grocery_into(&state.db, merge_id, item.quantity.unwrap_or(1.0), unit)
-            .await?;
+        merge_grocery_into(
+            &state.db,
+            merge_id,
+            item.quantity.unwrap_or(1.0),
+            unit,
+            item.note.as_deref().map(str::trim).unwrap_or(""),
+        )
+        .await?;
         let row = sqlx::query(&format!("{GROCERY_SELECT} WHERE g.id = ?"))
             .bind(merge_id)
             .fetch_one(&state.db)
@@ -1808,13 +1821,14 @@ async fn add_grocery_item(
     }
     let (category, needs_classification) = resolve_category(&state.db, &item).await;
     let row = sqlx::query(
-        "INSERT INTO grocery_items (name, category, quantity, unit) VALUES (?, ?, ?, ?) \
-         RETURNING id, name, bought, category, quantity, unit",
+        "INSERT INTO grocery_items (name, category, quantity, unit, note) VALUES (?, ?, ?, ?, ?) \
+         RETURNING id, name, bought, category, quantity, unit, note",
     )
     .bind(name)
     .bind(category)
     .bind(item.quantity)
     .bind(item.unit.as_deref().unwrap_or(""))
+    .bind(item.note.as_deref().map(str::trim).unwrap_or(""))
     .fetch_one(&state.db)
     .await?;
     if needs_classification {
@@ -1909,7 +1923,7 @@ async fn add_grocery_batch(
         if let Some(merge_id) =
             find_grocery_merge_target(&mut *tx, &name, &unit).await
         {
-            merge_grocery_into(&mut *tx, merge_id, quantity.unwrap_or(1.0), &unit)
+            merge_grocery_into(&mut *tx, merge_id, quantity.unwrap_or(1.0), &unit, "")
                 .await?;
             let row = sqlx::query(&format!("{GROCERY_SELECT} WHERE g.id = ?"))
                 .bind(merge_id)
@@ -1921,7 +1935,7 @@ async fn add_grocery_batch(
         let row = sqlx::query(
             "INSERT INTO grocery_items (name, category, quantity, unit, recipe_id) \
              VALUES (?, ?, ?, ?, ?) \
-             RETURNING id, name, bought, category, quantity, unit",
+             RETURNING id, name, bought, category, quantity, unit, note",
         )
         .bind(&name)
         .bind(&category)
@@ -2003,18 +2017,20 @@ async fn patch_grocery_item(
         .filter(|c| !c.is_empty())
         .unwrap_or(shared::DEFAULT_CATEGORY);
     let unit = patch.unit.as_deref().map(str::trim).unwrap_or("");
+    let note = patch.note.as_deref().map(str::trim).unwrap_or("");
     let old: Option<String> =
         sqlx::query_scalar("SELECT category FROM grocery_items WHERE id = ?")
             .bind(id)
             .fetch_optional(&state.db)
             .await?;
     let result = sqlx::query(
-        "UPDATE grocery_items SET name = ?, category = ?, quantity = ?, unit = ? WHERE id = ?",
+        "UPDATE grocery_items SET name = ?, category = ?, quantity = ?, unit = ?, note = ? WHERE id = ?",
     )
     .bind(name)
     .bind(category)
     .bind(patch.quantity)
     .bind(unit)
+    .bind(note)
     .bind(id)
     .execute(&state.db)
     .await?;
@@ -2038,7 +2054,9 @@ async fn patch_grocery_item(
                COALESCE((SELECT quantity FROM grocery_items WHERE id = ?2), 1), \
              unit = CASE WHEN trim(unit) = '' \
                THEN (SELECT unit FROM grocery_items WHERE id = ?2) ELSE unit END, \
-             recipe_id = COALESCE(recipe_id, (SELECT recipe_id FROM grocery_items WHERE id = ?2)) \
+             recipe_id = COALESCE(recipe_id, (SELECT recipe_id FROM grocery_items WHERE id = ?2)), \
+             note = CASE WHEN trim(note) = '' \
+               THEN (SELECT note FROM grocery_items WHERE id = ?2) ELSE note END \
              WHERE id = ?1",
         )
         .bind(id)
@@ -2699,6 +2717,97 @@ pub(crate) mod tests {
         assert_eq!(patched["quantity"], 0.5);
         assert_eq!(patched["unit"], "l");
         assert_eq!(patched["category"], "Vegan");
+    }
+
+    /// Notes on shopping-list items (feedback #15): typed on add and edit,
+    /// returned by GET; re-adding the same item adopts the note only while
+    /// the stored one is blank; PATCH rewrites (or clears) it.
+    #[tokio::test]
+    async fn grocery_notes_roundtrip_merge_and_patch() {
+        let app = test_router(None).await;
+
+        // Add with a note; a re-add of the same name+unit does not overwrite.
+        let (status, _) = json_response(
+            app.clone(),
+            "POST",
+            "/api/grocery",
+            Some(r#"{"name":"Oat milk","quantity":2.0,"unit":"l","note":"the soft one"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = json_response(
+            app.clone(),
+            "POST",
+            "/api/grocery",
+            Some(r#"{"name":"oat milk","quantity":1.0,"unit":"l","note":"whatever"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "re-add should merge, got {status}");
+
+        let (_, body) = json_response(app.clone(), "GET", "/api/grocery", None).await;
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(list[0]["note"], "the soft one", "first note wins on merge");
+        assert_eq!(list[0]["quantity"], 3.0);
+
+        // A noteless target adopts a re-add's note.
+        let (status, _) = json_response(app.clone(), "POST", "/api/grocery", Some(r#"{"name":"Flour"}"#))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = json_response(
+            app.clone(),
+            "POST",
+            "/api/grocery",
+            Some(r#"{"name":"flour","note":"for the cake"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = json_response(app.clone(), "GET", "/api/grocery", None).await;
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let flour = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "Flour")
+            .expect("flour missing");
+        assert_eq!(flour["note"], "for the cake");
+
+        // PATCH rewrites the note; a blank note clears it.
+        let id = flour["id"].as_i64().unwrap();
+        let (status, _) = json_response(
+            app.clone(),
+            "PUT",
+            &format!("/api/grocery/{id}"),
+            Some(r#"{"name":"Flour","quantity":null,"unit":null,"note":"whole grain"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = json_response(app.clone(), "GET", "/api/grocery", None).await;
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let flour = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"].as_i64() == Some(id))
+            .expect("flour missing after patch");
+        assert_eq!(flour["note"], "whole grain");
+        let (status, _) = json_response(
+            app.clone(),
+            "PUT",
+            &format!("/api/grocery/{id}"),
+            Some(r#"{"name":"Flour","quantity":null,"unit":null,"note":""}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = json_response(app.clone(), "GET", "/api/grocery", None).await;
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let flour = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"].as_i64() == Some(id))
+            .expect("flour missing after clearing note");
+        assert_eq!(flour["note"], "", "a blank PATCH must clear the note");
     }
 
     /// Renaming an item onto another item's name merges the two: quantities

@@ -1391,6 +1391,14 @@ ol.instruction-list li.instruction-item {
     overflow-wrap: anywhere;
 }
 
+/* Shopping-list note: continues inline after the name, muted, wrapping
+ * (feedback #15 — same pattern as .ing-prep-text). */
+.grocery-note {
+    color: var(--muted);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
 .row-actions {
     display: flex;
     gap: 2px;

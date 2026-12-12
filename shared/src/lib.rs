@@ -164,6 +164,10 @@ pub struct GroceryItem {
     /// Optional unit for the amount, e.g. `g`, `ml`, `packs`.
     #[serde(default)]
     pub unit: String,
+    /// Free-text note shown inline after the name (feedback #15), e.g.
+    /// "the soft one". Empty = no note.
+    #[serde(default)]
+    pub note: String,
 }
 
 /// Payload used to add a grocery item manually.
@@ -179,6 +183,10 @@ pub struct NewGroceryItem {
     pub quantity: Option<f64>,
     #[serde(default)]
     pub unit: Option<String>,
+    /// Free-text note shown inline after the name (feedback #15). Absent
+    /// on recipe batch pushes — notes are typed by hand.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Payload used to flip the `bought` checkbox of a grocery item.
@@ -188,8 +196,8 @@ pub struct GroceryUpdate {
 }
 
 /// Payload for renaming / regrouping a grocery item. The clients always
-/// send quantity and unit (their current field values; `None`/blank
-/// clears the amount).
+/// send quantity, unit and note (their current field values; `None`/blank
+/// clears the amount / note).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroceryPatch {
     pub name: String,
@@ -200,6 +208,8 @@ pub struct GroceryPatch {
     pub quantity: Option<f64>,
     #[serde(default)]
     pub unit: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Payload for adding several grocery items at once (e.g. the ingredients

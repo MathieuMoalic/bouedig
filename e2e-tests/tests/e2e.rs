@@ -684,7 +684,7 @@ async fn api_round_trip_recipe_crud() -> anyhow::Result<()> {
     // Grocery manual add still works; the bought toggle deletes the item.
     let item: GroceryItem = http
         .post(format!("{base}/api/grocery"))
-        .json(&NewGroceryItem { name: "Potatoes".into(), category: None, quantity: None, unit: None })
+        .json(&NewGroceryItem { name: "Potatoes".into(), category: None, quantity: None, unit: None, note: None })
         .send()
         .await?
         .json()
@@ -2247,6 +2247,138 @@ async fn grocery_edit_sheet_delete_flow() -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         anyhow::ensure!(suggested, "restored name must be suggested again");
+        Ok(())
+    })()
+    .await;
+    let _ = driver.quit().await;
+    result
+}
+
+/// Shopping-list notes (feedback #15): typed in the add sheet, shown inline
+/// muted after the name, editable in the edit sheet, clearable with a blank.
+#[tokio::test(flavor = "multi_thread")]
+async fn grocery_notes_flow() -> anyhow::Result<()> {
+    let addr = spawn_test_backend().await?;
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    wait_for_port(&addr.to_string()).await?;
+    wait_for_port(&webdriver_addr()).await?;
+    let driver = open_headless_firefox().await?;
+    let result = (|| async {
+        driver.goto(format!("{base}/grocery")).await?;
+        wait_for_url_path(&driver, "/grocery").await?;
+
+        // Add with a note: the row reads "name, note".
+        open_grocery_add_sheet(&driver).await?;
+        driver.find(By::Id("grocery-input")).await?.send_keys("Oat milk").await?;
+        driver.find(By::Id("grocery-note")).await?.send_keys("the soft one").await?;
+        driver.find(By::Id("grocery-add")).await?.click().await?;
+        let mut noted = String::new();
+        for _ in 0..50 {
+            if let Ok(row) = driver.find(By::Css(".grocery-item")).await {
+                noted = row.text().await?;
+                if noted.contains("Oat milk") && noted.contains("the soft one") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::ensure!(
+            noted.contains("Oat milk, the soft one"),
+            "row must show the inline note, got {noted:?}"
+        );
+
+        // The note persisted and comes back from the API.
+        poll_grocery(&http, &base, "Oat milk", None).await?;
+        let items: Vec<serde_json::Value> = http
+            .get(format!("{base}/api/grocery"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        let stored = items
+            .iter()
+            .find(|i| i["name"] == "Oat milk")
+            .context("oat milk missing from the list")?;
+        anyhow::ensure!(stored["note"] == "the soft one", "{stored:?}");
+
+        // Edit: the sheet prefills the note; rewrite it.
+        driver.find(By::Css(".grocery-item")).await?.click().await?;
+        let mut note_field = None;
+        for _ in 0..25 {
+            if let Ok(el) = driver.find(By::Id("sheet-item-note")).await {
+                note_field = Some(el);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let note_field = note_field.context("edit sheet note field missing")?;
+        let prefilled = driver
+            .execute(
+                "return document.getElementById('sheet-item-note').value;",
+                Vec::<serde_json::Value>::new(),
+            )
+            .await?
+            .json()
+            .as_str()
+            .context("note value not a string")?
+            .to_string();
+        anyhow::ensure!(
+            prefilled == "the soft one",
+            "edit sheet must prefill the note, got {prefilled:?}"
+        );
+        note_field.send_keys(" brand").await?;
+        driver.find(By::Id("sheet-item-save")).await?.click().await?;
+        let mut updated = String::new();
+        for _ in 0..50 {
+            if let Ok(row) = driver.find(By::Css(".grocery-item")).await {
+                updated = row.text().await?;
+                if updated.contains("brand") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::ensure!(
+            updated.contains("the soft one brand"),
+            "edited note must render, got {updated:?}"
+        );
+
+        // Clear: blank note in the sheet, row shows plain name again.
+        driver.find(By::Css(".grocery-item")).await?.click().await?;
+        for _ in 0..25 {
+            if driver.find(By::Id("sheet-item-note")).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // clear() and keyboard tricks are unreliable on the controlled
+        // input — set the value and fire the input event directly (the
+        // synthetic-event pattern the plan tests use).
+        driver
+            .execute(
+                "const el = document.getElementById('sheet-item-note');
+                 el.value = '';
+                 el.dispatchEvent(new Event('input', {bubbles: true}));",
+                Vec::<serde_json::Value>::new(),
+            )
+            .await?;
+        driver.find(By::Id("sheet-item-save")).await?.click().await?;
+        let mut plain = String::new();
+        for _ in 0..50 {
+            if let Ok(row) = driver.find(By::Css(".grocery-item")).await {
+                plain = row.text().await?;
+                if plain.contains("Oat milk") && !plain.contains("soft one") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::ensure!(
+            plain.contains("Oat milk") && !plain.contains("soft one"),
+            "cleared note must vanish from the row, got {plain:?}"
+        );
         Ok(())
     })()
     .await;
