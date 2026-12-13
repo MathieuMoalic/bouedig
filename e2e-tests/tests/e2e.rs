@@ -3244,6 +3244,89 @@ async fn import_from_image_flow() -> anyhow::Result<()> {
     result
 }
 
+/// Opening the meal plan centers today's day section in the viewport —
+/// the week pager starts on Saturday, and mid-week meals would otherwise
+/// sit below the fold (feedback #16).
+#[tokio::test(flavor = "multi_thread")]
+async fn meal_plan_centers_today_on_open() -> anyhow::Result<()> {
+    let addr = spawn_test_backend().await?;
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    let status = http
+        .post(format!("{base}/api/recipes"))
+        .json(&RecipeInput {
+            name: "Centered Soup".into(),
+            sections: vec![],
+            ingredients: vec![],
+            instructions: vec![],
+            instruction_sections: vec![],
+            notes: String::new(),
+            yield_amount: String::new(),
+            source: String::new(),
+        })
+        .send()
+        .await?
+        .status();
+    assert_eq!(status, 201);
+    let recipes: Vec<Recipe> = http
+        .get(format!("{base}/api/recipes"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let recipe_id = recipes[0].id;
+    let today = chrono::Local::now().date_naive().to_string();
+    let status = http
+        .post(format!("{base}/api/meal-plan"))
+        .json(&serde_json::json!({ "date": today, "recipe_id": recipe_id }))
+        .send()
+        .await?
+        .status();
+    assert_eq!(status, 201);
+
+    wait_for_port(&webdriver_addr()).await?;
+    let driver = open_headless_firefox().await?;
+    let result = (|| async {
+        driver.goto(format!("{base}/meal-plan")).await?;
+        wait_for_url_path(&driver, "/meal-plan").await?;
+        wait_for_plan_render(&driver).await?;
+
+        // Give the centering effect its beat, then measure where today's
+        // section sits. Its middle must land in the middle band of the
+        // viewport — never mind exact pixels.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let off_center = driver
+            .execute(
+                &format!(
+                    "const el = document.getElementById('plan-day-{today}');
+                     if (!el) return -1;
+                     const rect = el.getBoundingClientRect();
+                     return Math.abs((rect.top + rect.height / 2) - (window.innerHeight / 2));"
+                ),
+                Vec::<serde_json::Value>::new(),
+            )
+            .await?
+            .json()
+            .as_f64()
+            .context("off-center distance not a number")?;
+        anyhow::ensure!(
+            off_center >= 0.0 && off_center < window_center_tolerance(),
+            "today's section must open near the viewport center, off by {off_center}px"
+        );
+        Ok(())
+    })()
+    .await;
+    let _ = driver.quit().await;
+    result
+}
+
+fn window_center_tolerance() -> f64 {
+    // Sections are tall; half a viewport either way still reads as
+    // "centered" for the household's purpose.
+    300.0
+}
+
 /// Meal plan: add a recipe to a day through the picker, see the card, then
 /// remove it again.
 #[tokio::test(flavor = "multi_thread")]

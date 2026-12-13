@@ -5145,6 +5145,25 @@ fn MealPlanContent() -> Element {
     // opens on next week (see `initial_week_offset`).
     let mut week_offset = use_signal(initial_week_offset);
 
+    // Opening the plan (and coming back to today's week) centers today's
+    // day section in the viewport — Saturday on top means mid-week meals
+    // live below the fold (feedback #16).
+    use_effect(move || {
+        let week = week_offset();
+        let today = today.read().clone();
+        spawn(async move {
+            // Let this week's sections lay out first.
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            if week == 0 {
+                _ = dioxus::document::eval(&format!(
+                    "document.getElementById('plan-day-{today}')\
+                     ?.scrollIntoView({{block: 'center'}});"
+                ))
+                .await;
+            }
+        });
+    });
+
     // The seven days of the open week: entries grouped per day, empty days
     // render with their ⊕ so any day is plannable. All entries are already
     // in memory, so flipping weeks is instant.

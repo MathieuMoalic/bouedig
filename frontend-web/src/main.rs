@@ -5593,6 +5593,25 @@ fn MealPlanContent() -> Element {
     // A plain tap on a card's ≡ handle opens the "Move to day…" sheet.
     let mut move_sheet = use_signal(|| None::<MoveTarget>);
 
+    // Opening the plan (and coming back to today's week) centers today's
+    // day section in the viewport — Saturday on top means mid-week meals
+    // live below the fold (feedback #16).
+    use_effect(move || {
+        let week = week_offset();
+        let today = today.read().clone();
+        spawn(async move {
+            // Let this week's sections lay out first.
+            sleep_ms(150).await;
+            if week == 0 {
+                _ = dioxus::document::eval(&format!(
+                    "document.getElementById('plan-day-{today}')\
+                     ?.scrollIntoView({{block: 'center'}});"
+                ))
+                .await;
+            }
+        });
+    });
+
     // The seven days of the open week: entries grouped per day, empty days
     // render with their ⊕ so any day is plannable. All entries are already
     // in memory, so flipping weeks is instant.
