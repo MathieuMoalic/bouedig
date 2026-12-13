@@ -5459,18 +5459,6 @@ fn MealPlan() -> Element {
 }
 
 /// Day-to-day drag of a planned recipe card on the meal plan. `armed` flips
-/// on once the pointer passes a small threshold, so a plain tap still opens
-/// the recipe.
-#[derive(Clone)]
-struct PlanDrag {
-    entry_id: i64,
-    origin_date: String,
-    recipe_id: i64,
-    start_y: f64,
-    last_y: f64,
-    armed: bool,
-}
-
 /// The meal a plain tap on a card's ≡ handle offered to move: the bottom
 /// sheet lists the open week's days to drop it on.
 #[derive(Clone, PartialEq)]
@@ -5481,24 +5469,22 @@ struct MoveTarget {
     origin_date: String,
 }
 
-/// A plain tap on a card's ≡ handle (pointerup without a drag): offer to
-/// move the meal to another day of the open week via the bottom sheet.
-/// Binds before reading so the signal guard can't outlive the lookup.
+/// A plain tap on a card's ≡ handle: offer to move the meal to another day
+/// of the open week via the bottom sheet. Binds before reading so the
+/// signal guard can't outlive the lookup.
 fn open_move_sheet(
-    drag: &PlanDrag,
+    entry_id: i64,
     entries: Signal<Vec<MealPlanEntry>>,
     mut move_sheet: Signal<Option<MoveTarget>>,
-    mut suppress_open: Signal<bool>,
 ) {
     let found = entries
         .read()
         .iter()
-        .find(|e| e.id == drag.entry_id)
+        .find(|e| e.id == entry_id)
         .map(|e| (e.recipe.id, e.recipe.name.clone(), e.date.clone()));
-    suppress_open.set(true);
     if let Some((recipe_id, name, origin_date)) = found {
         move_sheet.set(Some(MoveTarget {
-            entry_id: drag.entry_id,
+            entry_id,
             recipe_id,
             name,
             origin_date,
@@ -5515,11 +5501,6 @@ fn MealPlanContent() -> Element {
     let mut picker = use_signal(|| None::<PickerState>);
     let navigator = use_navigator();
     let today = use_signal(today_iso);
-    // In-progress day-to-day card drag + the date currently under the
-    // pointer; `suppress_open` swallows the click that follows a real drag.
-    let mut plan_drag = use_signal(|| None::<PlanDrag>);
-    let mut drag_target = use_signal(|| None::<String>);
-    let mut suppress_open = use_signal(|| false);
     // Week → shopping list: the cart button opens a confirmation modal,
     // then every planned recipe's ingredients go to the list as
     // provenance-stamped batches.
@@ -5635,9 +5616,7 @@ fn MealPlanContent() -> Element {
         })
         .collect();
 
-    // Bind the drag snapshots before rsx: one read per repaint.
-    let drag_snapshot = plan_drag.read().clone();
-    let drag_target_snapshot = drag_target.read().clone();
+    // Bind before rsx: one read per repaint.
     let move_sheet_snapshot = move_sheet.read().clone();
 
     // Week → shopping list: the open week's recipe ids in day order.
@@ -5795,120 +5774,12 @@ fn MealPlanContent() -> Element {
             }
             div {
                 class: "plan-days",
-                onpointermove: move |ev: PointerEvent| {
-                    let Some(d) = plan_drag.read().clone() else { return };
-                    if !d.armed {
-                        if (ev.client_coordinates().y - d.start_y).abs() < 8.0 {
-                            return;
-                        }
-                        plan_drag.with_mut(|s| {
-                            if let Some(s) = s {
-                                s.armed = true;
-                                s.last_y = ev.client_coordinates().y;
-                            }
-                        });
-                    }
-                    // Which rendered day section is under the pointer?
-                    let y = ev.client_coordinates().y;
-                    let target = hit_test_plan_day(y);
-                    drag_target.set(target);
-                },
-                onpointerup: move |_ev: PointerEvent| {
-                    let Some(d) = plan_drag.read().clone() else { return };
-                    plan_drag.set(None);
-                    drag_target.set(None);
-                    if !d.armed {
-                        // Plain tap on the handle: offer to move the meal.
-                        open_move_sheet(&d, entries, move_sheet, suppress_open);
-                        return;
-                    }
-                    suppress_open.set(true);
-                    let target = hit_test_plan_day(d.last_y);
-                    if let Some(date) = target {
-                        if date != d.origin_date {
-                            move_planned_entry(
-                                d.entry_id,
-                                d.recipe_id,
-                                date,
-                                entries,
-                                error,
-                            );
-                        }
-                    }
-                },
-                onpointerleave: move |_ev: PointerEvent| {
-                    plan_drag.set(None);
-                    drag_target.set(None);
-                },
-                // The OS claims the gesture for scrolling mid-drag.
-                onpointercancel: move |_ev: PointerEvent| {
-                    plan_drag.set(None);
-                    drag_target.set(None);
-                },
                 for day in days {
                     PlanDaySection {
                         day: day.clone(),
-                        drag_entry: drag_snapshot.as_ref().filter(|d| d.armed).map(|d| d.entry_id),
-                        is_drag_target: drag_target_snapshot.as_deref() == Some(day.date.as_str()),
                         is_today: day.date == today_value,
-                        on_card_down: move |(entry_id, origin_date, recipe_id, y): (
-                            i64,
-                            String,
-                            i64,
-                            f64,
-                        )| {
-                            suppress_open.set(false);
-                            plan_drag.set(Some(PlanDrag {
-                                entry_id,
-                                origin_date,
-                                recipe_id,
-                                start_y: y,
-                                last_y: y,
-                                armed: false,
-                            }));
-                        },
-                        on_card_move: move |(entry_id, y): (i64, f64)| {
-                            let Some(mut d) = plan_drag.write().clone() else { return };
-                            if d.entry_id != entry_id {
-                                return;
-                            }
-                            if !d.armed {
-                                if (y - d.start_y).abs() < 8.0 {
-                                    return;
-                                }
-                                d.armed = true;
-                            }
-                            d.last_y = y;
-                            plan_drag.set(Some(d));
-                            let target = hit_test_plan_day(y);
-                            drag_target.set(target);
-                        },
-                        on_card_drop: move |(entry_id, y): (i64, f64)| {
-                            let Some(d) = plan_drag.read().clone() else { return };
-                            if d.entry_id != entry_id {
-                                return;
-                            }
-                            plan_drag.set(None);
-                            drag_target.set(None);
-                            if !d.armed {
-                                // Plain tap on the handle (mouse released on
-                                // it): offer to move the meal.
-                                open_move_sheet(&d, entries, move_sheet, suppress_open);
-                                return;
-                            }
-                            suppress_open.set(true);
-                            let target = hit_test_plan_day(y);
-                            if let Some(date) = target {
-                                if date != d.origin_date {
-                                    move_planned_entry(
-                                        d.entry_id,
-                                        d.recipe_id,
-                                        date,
-                                        entries,
-                                        error,
-                                    );
-                                }
-                            }
+                        on_move: move |entry_id: i64| {
+                            open_move_sheet(entry_id, entries, move_sheet);
                         },
                         on_remove: move |entry_id: i64| {
                             spawn(async move {
@@ -5933,11 +5804,6 @@ fn MealPlanContent() -> Element {
                             }));
                         },
                         on_open: move |recipe_id: i64| {
-                            if suppress_open.read().clone() {
-                                // The click that trails a completed drag.
-                                suppress_open.set(false);
-                                return;
-                            }
                             navigator.push(Route::RecipeDetail { id: recipe_id });
                         },
                     }
@@ -5997,36 +5863,6 @@ fn MealPlanContent() -> Element {
             }
         }
     }
-}
-
-/// Which rendered day section contains the viewport position `y`?
-/// Direct DOM hit-test on web (the web build always runs as wasm). Takes no
-/// captured data on purpose: closures inside the `for day in days` rsx loop
-/// are `FnMut` and can never move-capture a `Vec`, so the day dates are
-/// re-read from the rendered ids instead. The mobile app uses its own
-/// eval-bridge variant over cached rects.
-#[cfg(target_arch = "wasm32")]
-fn hit_test_plan_day(y: f64) -> Option<String> {
-    let window = web_sys::window()?;
-    let document = window.document()?;
-    let days = document.query_selector_all(".plan-day").ok()?;
-    for i in 0..days.length() {
-        let el = days.get(i)?.dyn_into::<web_sys::Element>().ok()?;
-        let id = el.get_attribute("id")?;
-        let date = id.strip_prefix("plan-day-")?;
-        let rect = el.get_bounding_client_rect();
-        if y >= rect.top() && y <= rect.bottom() {
-            return Some(date.to_string());
-        }
-    }
-    None
-}
-
-/// Host fallback: never called (no UI on the host build), keeps the crate
-/// compilable for `cargo test`.
-#[cfg(not(target_arch = "wasm32"))]
-fn hit_test_plan_day(_y: f64) -> Option<String> {
-    None
 }
 
 /// Move a planned entry to another day: optimistically re-date it locally,
@@ -6111,15 +5947,8 @@ fn move_planned_entry(
 #[component]
 fn PlanDaySection(
     day: PlanDay,
-    drag_entry: Option<i64>,
-    is_drag_target: bool,
     is_today: bool,
-    on_card_down: EventHandler<(i64, String, i64, f64)>,
-    on_card_move: EventHandler<(i64, f64)>,
-    // Only the entry id and pointer y: the drop reads origin/recipe from the
-    // drag state, so the handle's listener captures nothing non-Copy (two
-    // closures in the `for entry` loop could never both own `entry.date`).
-    on_card_drop: EventHandler<(i64, f64)>,
+    on_move: EventHandler<i64>,
     on_remove: EventHandler<i64>,
     on_add: EventHandler<String>,
     on_open: EventHandler<i64>,
@@ -6128,9 +5957,7 @@ fn PlanDaySection(
     let day_is_empty = day_entries.is_empty();
     let day_date = day.date.clone();
     let day_id = format!("plan-day-{day_date}");
-    let day_class = if is_drag_target {
-        "plan-day drag-target"
-    } else if is_today {
+    let day_class = if is_today {
         // Today's card glows a lighter green so the current day reads at a
         // glance in the week pager.
         "plan-day today"
@@ -6152,11 +5979,7 @@ fn PlanDaySection(
             div { class: "plan-cards",
                 for entry in day_entries {
                     div {
-                        class: if drag_entry == Some(entry.id) {
-                            "plan-card dragging"
-                        } else {
-                            "plan-card"
-                        },
+                        class: "plan-card",
                         key: "{entry.id}",
                         role: "button",
                         tabindex: "0",
@@ -6165,25 +5988,9 @@ fn PlanDaySection(
                             class: "plan-drag-handle",
                             r#type: "button",
                             title: "Move to another day",
-                            onpointerdown: move |ev: PointerEvent| {
+                            onclick: move |ev: MouseEvent| {
                                 ev.stop_propagation();
-                                on_card_down.call((
-                                    entry.id,
-                                    entry.date.clone(),
-                                    entry.recipe.id,
-                                    ev.client_coordinates().y,
-                                ));
-                            },
-                            // Handle-level move/drop: dispatched events on
-                            // the handle reach these own-element listeners
-                            // directly (the container's handlers only see
-                            // trusted input events).
-                            onpointermove: move |ev: PointerEvent| {
-                                on_card_move.call((entry.id, ev.client_coordinates().y));
-                            },
-                            onpointerup: move |ev: PointerEvent| {
-                                ev.stop_propagation();
-                                on_card_drop.call((entry.id, ev.client_coordinates().y));
+                                on_move.call(entry.id);
                             },
                             IconArrowRight {}
                         },

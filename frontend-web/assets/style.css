@@ -2061,17 +2061,6 @@ ol.instruction-list li.instruction-item {
     cursor: pointer;
 }
 
-/* Dragging a planned card between days. */
-.plan-card.dragging {
-    opacity: 0.45;
-}
-
-.plan-day.drag-target {
-    outline: 2px dashed var(--accent-bright);
-    outline-offset: 3px;
-    border-radius: 12px;
-}
-
 /* The close button in the search bar. */
 .grocery-remove {
     background: var(--surface);
@@ -2153,9 +2142,7 @@ ol.instruction-list li.instruction-item {
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.65);
     color: #fff;
-    cursor: grab;
-    /* The handle owns the whole gesture: touches on it never scroll. */
-    touch-action: none;
+    cursor: pointer;
 }
 
 .plan-drag-handle:active {
